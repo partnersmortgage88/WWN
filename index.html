@@ -500,55 +500,33 @@ addEventListener("claude:export",function(x){
 
 render();
 setInterval(renderHero,30000);
-var FS="https://firestore.googleapis.com/v1/projects/pm-intranet-77fc2/databases/(default)/documents/wwn_events";
+var DB="https://wwn-tracking-default-rtdb.firebaseio.com";
+var FS=DB+"/wwn_events",FSR=DB+"/wwn_registrations";
 var SEED={"2026-12":{speaker:"Bill Bodnar",org:"Economist",topic:"Economic outlook",date:"2026-12-15",time:"10:00",status:"done",before:[true,true,true,true,true,true,true,true,true,true,true],after:[true,true,true,true,true,true,true,true],n:{regs:22},info:{},notes:"22 registrations as of Dec 2, before the main push finished."},"2027-01":{speaker:"Ron Heinberg",org:"",topic:"",date:"",time:"10:00",status:"booked",before:[],after:[],n:{},info:{},notes:""}};
-function toFS(v){
-  if(v===null||v===undefined)return{nullValue:null};
-  if(typeof v==="boolean")return{booleanValue:v};
-  if(typeof v==="number")return Number.isInteger(v)?{integerValue:String(v)}:{doubleValue:v};
-  if(typeof v==="string")return{stringValue:v};
-  if(Array.isArray(v))return{arrayValue:{values:v.map(toFS)}};
-  var f={};Object.keys(v).forEach(function(k){f[k]=toFS(v[k])});return{mapValue:{fields:f}};
-}
-function fromFS(x){
-  if(!x)return null;
-  if("stringValue" in x)return x.stringValue;
-  if("integerValue" in x)return +x.integerValue;
-  if("doubleValue" in x)return x.doubleValue;
-  if("booleanValue" in x)return x.booleanValue;
-  if("nullValue" in x)return null;
-  if("arrayValue" in x)return(x.arrayValue.values||[]).map(fromFS);
-  if("mapValue" in x){var o={},f=x.mapValue.fields||{};Object.keys(f).forEach(function(k){o[k]=fromFS(f[k])});return o}
-  return null;
-}
+function chk(r){if(!r.ok)throw r.status;return r.json()}
 var fsStore={
-  set:function(id,data){var f={};Object.keys(data).forEach(function(k){f[k]=toFS(data[k])});return fetch(FS+"/"+encodeURIComponent(id),{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({fields:f})}).then(function(r){if(!r.ok)throw r.status})},
-  del:function(id){return fetch(FS+"/"+encodeURIComponent(id),{method:"DELETE"}).then(function(r){if(!r.ok)throw r.status})}
+  set:function(id,data){return fetch(FS+"/"+encodeURIComponent(id)+".json",{method:"PUT",body:JSON.stringify(data)}).then(chk)},
+  del:function(id){return fetch(FS+"/"+encodeURIComponent(id)+".json",{method:"DELETE"}).then(chk)}
 };
-var FSR="https://firestore.googleapis.com/v1/projects/pm-intranet-77fc2/databases/(default)/documents/wwn_registrations";
-function docObj(d){var f=d.fields||{},v={};Object.keys(f).forEach(function(k){v[k]=fromFS(f[k])});v.id=d.name.split("/").pop();return v}
-function pullRegs(tok,acc){
-  acc=acc||[];
-  return fetch(FSR+"?pageSize=1000"+(tok?"&pageToken="+encodeURIComponent(tok):"")).then(function(r){if(!r.ok)throw r.status;return r.json()}).then(function(j){
-    (j.documents||[]).forEach(function(d){acc.push(docObj(d))});
-    if(j.nextPageToken)return pullRegs(j.nextPageToken,acc);
-    var g={};acc.forEach(function(r){if(r.event){(g[r.event]=g[r.event]||[]).push(r)}});REGS=g;render();
+function pullRegs(){
+  return fetch(FSR+".json").then(chk).then(function(j){
+    var g={};Object.keys(j||{}).forEach(function(k){var r=j[k];if(r&&r.event){r.id=k;(g[r.event]=g[r.event]||[]).push(r)}});REGS=g;render();
   });
 }
 var seeded=false;
 function pull(){
-  return fetch(FS+"?pageSize=300").then(function(r){if(!r.ok)throw r.status;return r.json()}).then(function(j){
-    var docs=j.documents||[],nx={};
-    if(!docs.length&&!seeded){seeded=true;Object.keys(SEED).forEach(function(k){var v=JSON.parse(JSON.stringify(SEED[k]));v.id=k;ev[k]=v;fsStore.set(k,v)});loaded=true;render();return}
+  return fetch(FS+".json").then(chk).then(function(j){
+    j=j||{};var nx={};
+    if(!Object.keys(j).length&&!seeded){seeded=true;Object.keys(SEED).forEach(function(k){var v=JSON.parse(JSON.stringify(SEED[k]));v.id=k;ev[k]=v;fsStore.set(k,v)});loaded=true;clearTimeout(lt);render();return}
     seeded=true;
-    docs.forEach(function(d){var id=d.name.split("/").pop(),f=d.fields||{},v={};Object.keys(f).forEach(function(k){v[k]=fromFS(f[k])});v.id=id;nx[id]=v});
+    Object.keys(j).forEach(function(id){var v=j[id]||{};v.id=id;nx[id]=v});
     Object.keys(ev).forEach(function(k){if((busy[k]||pend[k])&&ev[k])nx[k]=ev[k]});
     ev=nx;loaded=true;clearTimeout(lt);render();
   });
 }
 function startFS(){
   db=fsStore;
-  pull().then(null,function(e){clearTimeout(lt);loaded=true;render();note(e===403?"Firebase rules are blocking wwn_events. Add the rule for it.":"Couldn't reach Firebase. Check your connection.")});
+  pull().then(null,function(e){clearTimeout(lt);loaded=true;render();note(e===401||e===403?"Firebase rules are blocking wwn_events. Publish the rules.":"Couldn't reach Firebase. Check your connection.")});
   pullRegs().then(null,function(){});
   setInterval(function(){if(!document.hidden&&!openId){pull().then(null,function(){});pullRegs().then(null,function(){})}},15000);
   document.addEventListener("visibilitychange",function(){if(!document.hidden){pull().then(null,function(){});pullRegs().then(null,function(){})}});
@@ -604,8 +582,9 @@ function gcal(e,d){
 function showReg(id){
   document.body.classList.add("regmode");document.title="Register: What's Working Now";
   $("rName").textContent="Loading";
-  fetch(FS+"/"+encodeURIComponent(id)).then(function(r){if(!r.ok)throw r.status;return r.json()}).then(function(d){
-    regEv=docObj(d);var e=regEv,dt=evDate(e);
+  fetch(FS+"/"+encodeURIComponent(id)+".json").then(chk).then(function(d){
+    if(!d)throw 404;
+    d.id=id;regEv=d;var e=regEv,dt=evDate(e);
     $("rName").textContent=e.speaker||"What's Working Now";
     $("rTopic").textContent=e.topic||"";
     $("rWhen").textContent=dt?FULL[dt.getMonth()]+" "+dt.getDate()+", "+dt.getFullYear()+" · "+fmtT(e)+" PT":"Date coming soon";
@@ -620,8 +599,7 @@ $("rForm").addEventListener("submit",function(x){
   if(!regEv){err.textContent="Still loading the event. Try again in a second.";return}
   err.textContent="";$("rBtn").disabled=true;$("rBtn").textContent="Saving";
   var rec={event:regEv.id,first:g("r_first"),last:g("r_last"),email:g("r_email").toLowerCase(),phone:g("r_phone"),role:$("r_role").value,company:g("r_company"),invitedBy:g("r_inv"),ts:new Date().toISOString()};
-  var f={};Object.keys(rec).forEach(function(k){f[k]=toFS(rec[k])});
-  fetch(FSR,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fields:f})}).then(function(r){if(!r.ok)throw r.status;
+  fetch(FSR+".json",{method:"POST",body:JSON.stringify(rec)}).then(function(r){if(!r.ok)throw r.status;
     var e=regEv,dt=evDate(e),j=(e.info||{}).join||"";
     $("rForm").style.display="none";$("rOk").style.display="block";
     $("rOkTxt").textContent="See you there, "+rec.first+"."+(dt?" "+FULL[dt.getMonth()]+" "+dt.getDate()+" at "+fmtT(e)+" PT.":"");
